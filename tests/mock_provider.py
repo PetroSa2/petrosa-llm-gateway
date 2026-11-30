@@ -33,6 +33,9 @@ class MockProvider(ThreadingHTTPServer):
         #: Per upstream model (or "*" for all): {"status", "delay_s", "headers", "times"}.
         #: Set with POST /_control; "times" counts down and the rule ends at 0 (absent = forever).
         self.behaviour: dict[str, dict] = {}
+        #: One record per chat call: start/end epoch seconds, model, status and the
+        #: request's ``user`` field (the integration harness tags each request with it).
+        self.events: list[dict] = []
 
     def take_rule(self, model: str | None) -> dict | None:
         """The rule for ``model`` (or the catch-all), consuming one use of it."""
@@ -79,6 +82,11 @@ class _Handler(BaseHTTPRequestHandler):
             )
 
     def do_GET(self) -> None:  # noqa: N802
+        if self.path == "/_events":
+            with self.server.lock:
+                events = list(self.server.events)
+            self._reply(200, {"events": events})
+            return
         if self.path == "/_seen":
             # Provider calls per model so far: the smoke test counts attempts with it.
             with self.server.lock:
@@ -110,6 +118,8 @@ class _Handler(BaseHTTPRequestHandler):
             with self.server.lock:
                 if payload.get("reset"):
                     self.server.behaviour.clear()
+                if payload.get("reset_events"):
+                    self.server.events.clear()
                 for model, rule in (payload.get("rules") or {}).items():
                     self.server.behaviour[model] = dict(rule)
             self._reply(200, {"behaviour": self.server.behaviour})
@@ -117,12 +127,21 @@ class _Handler(BaseHTTPRequestHandler):
         model = payload.get("model")
         self._record(model)
         rule = self.server.take_rule(model)
+        status = int((rule or {}).get("status", 200))
+        messages = payload.get("messages") or [{}]
+        event = {
+            "start": time.time(),
+            "end": None,
+            "model": model,
+            "status": status,
+            "user": payload.get("user") or str(messages[-1].get("content") or ""),
+        }
+        with self.server.lock:
+            self.server.events.append(event)
+        if rule is not None and rule.get("delay_s"):
+            time.sleep(float(rule["delay_s"]))  # the mock's simulated provider latency
+        event["end"] = time.time()
         if rule is not None:
-            if rule.get("delay_s"):
-                time.sleep(
-                    float(rule["delay_s"])
-                )  # the mock's simulated provider latency
-            status = int(rule.get("status", 200))
             if status != 200:
                 self._reply(
                     status,
