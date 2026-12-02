@@ -271,6 +271,12 @@ class GatewayPolicy:
         caller = self._caller(metadata.get(CALLER_KEY))
         label = self._alias(alias or metadata.get("model_group"))
         try:
+            state = await self.rates.load()
+            if throttled(state, self.clock()):
+                raise SchedulingRefused(
+                    "account_throttled",
+                    f"provider account cooling down for {state.cooldown_until - self.clock():.1f}s",
+                )
             decision = decide(metadata)
             if decision is Attempt.REFUSE_THROTTLED:
                 raise SchedulingRefused(

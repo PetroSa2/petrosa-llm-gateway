@@ -231,6 +231,22 @@ async def test_a_429_halves_the_rate_and_the_next_request_is_refused_at_once(cap
 
 
 @pytest.mark.asyncio
+async def test_a_queued_fallback_is_refused_when_a_429_starts_cooldown():
+    gateway, vt, store = policy()
+    data = {"model": "petrosa-primary"}
+    await gateway.on_request(TRADING, None, data)
+    metadata = data["metadata"]
+    vt.now = 10.0
+    await gateway.on_failure(RateLimitError({"retry-after": "7"}))
+
+    with pytest.raises(SchedulingRefused) as refused:
+        await gateway.on_attempt({**metadata, "previous_models": _previous("Timeout")})
+
+    assert refused.value.code == "account_throttled"
+    assert len(store.window) == 1
+
+
+@pytest.mark.asyncio
 async def test_other_failures_leave_the_rate_alone():
     gateway, _, _ = policy()
 
