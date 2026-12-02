@@ -227,6 +227,7 @@ _SEQUENCE = itertools.count()
 #: The learned provider rate in requests per minute (``gateway.adaptive_rate``), read on
 #: every decision so a 429 on one replica slows every replica at once.
 RateSource = Callable[[], Awaitable[float]]
+CooldownSource = Callable[[], Awaitable[float]]
 
 
 class Scheduler:
@@ -239,6 +240,7 @@ class Scheduler:
         clock: Callable[[], float],
         sleep: Callable[[float], Awaitable[None]],
         rate: RateSource | None = None,
+        cooldown: CooldownSource | None = None,
     ) -> None:
         config.validate()
         self.config = config
@@ -246,6 +248,7 @@ class Scheduler:
         self.clock = clock
         self.sleep = sleep
         self.rate = rate
+        self.cooldown = cooldown
 
     async def effective_config(self) -> SchedulingConfig:
         """The config with the learned rate in place of ``rate_per_window`` (gw#3).
@@ -286,6 +289,13 @@ class Scheduler:
             while True:
                 now = self.clock()
                 config = await self.effective_config()
+                if self.cooldown is not None:
+                    cooldown_until = await self.cooldown()
+                    if now < cooldown_until:
+                        raise SchedulingRefused(
+                            "account_throttled",
+                            f"provider account cooling down for {cooldown_until - now:.1f}s",
+                        )
                 if await self.store.try_start(config, ticket, now):
                     return ticket
                 if deadline is not None and now >= deadline:

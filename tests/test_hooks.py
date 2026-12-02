@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import fakeredis
@@ -137,7 +138,11 @@ def policy(rates=None, raw=None):
         return (await rates.load()).rpm
 
     store = InMemoryStore()
-    scheduler = Scheduler(config, store, vt.clock, vt.sleep, learned)
+
+    async def cooldown_until():
+        return (await rates.load()).cooldown_until
+
+    scheduler = Scheduler(config, store, vt.clock, vt.sleep, learned, cooldown_until)
     return hooks.GatewayPolicy(scheduler, rates, vt.clock, FALLBACKS), vt, store
 
 
@@ -244,6 +249,24 @@ async def test_a_queued_fallback_is_refused_when_a_429_starts_cooldown():
 
     assert refused.value.code == "account_throttled"
     assert len(store.window) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_queued_first_request_is_refused_when_a_429_starts_cooldown():
+    gateway, vt, store = policy()
+    fill_window(store, "trading", 10, at=-40.0)
+    waiting = asyncio.create_task(
+        gateway.on_request(TRADING, None, {"model": "petrosa-primary"})
+    )
+    await vt.settle()
+    vt.now = 1.0
+    await gateway.on_failure(RateLimitError({"retry-after": "20"}))
+    await vt.run_until(waiting.done, limit_s=10.0)
+
+    with pytest.raises(SchedulingRefused) as refused:
+        await waiting
+    assert refused.value.code == "account_throttled"
+    assert len(store.window) == 10
 
 
 @pytest.mark.asyncio

@@ -228,12 +228,6 @@ class GatewayPolicy:
         cls = request_class(auth_metadata, self.scheduler.config)
         alias = self._alias(data.get("model"))
         try:
-            state = await self.rates.load()
-            if throttled(state, now):
-                raise SchedulingRefused(
-                    "account_throttled",
-                    f"provider account cooling down for {state.cooldown_until - now:.1f}s",
-                )
             budget = budget_from_headers(headers)
             await self.scheduler.admit(cls, budget)
         except SchedulingRefused as refused:
@@ -363,9 +357,18 @@ def build_scheduler(
         assert rates is not None
         return (await rates.load()).rpm
 
+    async def cooldown_until() -> float:
+        assert rates is not None
+        return (await rates.load()).cooldown_until
+
     # Wall-clock time: replicas compare queue and window times through Redis.
     return Scheduler(
-        config, store, time.time, asyncio.sleep, learned_rpm if rates else None
+        config,
+        store,
+        time.time,
+        asyncio.sleep,
+        learned_rpm if rates else None,
+        cooldown_until if rates else None,
     )
 
 
