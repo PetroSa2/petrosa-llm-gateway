@@ -21,7 +21,9 @@ HOLMES_INTERVAL_S = 60.0 * TIME_SCALE / 12.0
 PRIMARY = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 
 
-def request(base: str, key: str, body: dict, deadline: float = CIO_DEADLINE_S) -> tuple[int, float]:
+def request(
+    base: str, key: str, body: dict, deadline: float = CIO_DEADLINE_S
+) -> tuple[int, float]:
     started = time.monotonic()
     req = urllib.request.Request(
         f"{base}/v1/chat/completions",
@@ -44,7 +46,10 @@ def run(calls: int, image: str) -> int:
     with tempfile.TemporaryDirectory(prefix="llm-gateway-load-") as directory:
         secrets = Path(directory)
         secrets.chmod(0o755)
-        for name, value in {"provider-api-key": "load-test-provider", "master-key": "load-test-master"}.items():
+        for name, value in {
+            "provider-api-key": "load-test-provider",
+            "master-key": "load-test-master",
+        }.items():
             (secrets / name).write_text(value)
         callers = secrets / "callers"
         callers.mkdir()
@@ -55,19 +60,72 @@ def run(calls: int, image: str) -> int:
 
         run_id = f"gwload-{os.getpid()}"
         network = run_id
-        gateway, mock, redis = (f"{run_id}-{name}" for name in ("gateway", "mock", "redis"))
-        subprocess.run(["docker", "network", "create", network], check=True, stdout=subprocess.DEVNULL)
+        gateway, mock, redis = (
+            f"{run_id}-{name}" for name in ("gateway", "mock", "redis")
+        )
+        subprocess.run(
+            ["docker", "network", "create", network],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
         try:
-            subprocess.run(["docker", "run", "-d", "--name", redis, "--network", network, "redis:7-alpine"],
-                           check=True, stdout=subprocess.DEVNULL)
-            subprocess.run(["docker", "run", "-d", "--name", mock, "--network", network,
-                            "-v", f"{ROOT / 'tests'}:/mock:ro", "--entrypoint", "/app/.venv/bin/python",
-                            image, "/mock/mock_provider.py", "--port", "8080"], check=True,
-                           stdout=subprocess.DEVNULL)
-            subprocess.run(["docker", "run", "-d", "--name", gateway, "--network", network,
-                            "-p", "127.0.0.1:14001:4000", "-v", f"{secrets}:/var/run/secrets/llm-gateway:ro",
-                            "-e", f"PROVIDER_API_BASE=http://{mock}:8080/v1", "-e", f"REDIS_URL=redis://{redis}:6379/0",
-                            image], check=True, stdout=subprocess.DEVNULL)
+            subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "-d",
+                    "--name",
+                    redis,
+                    "--network",
+                    network,
+                    "redis:7-alpine",
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "-d",
+                    "--name",
+                    mock,
+                    "--network",
+                    network,
+                    "-v",
+                    f"{ROOT / 'tests'}:/mock:ro",
+                    "--entrypoint",
+                    "/app/.venv/bin/python",
+                    image,
+                    "/mock/mock_provider.py",
+                    "--port",
+                    "8080",
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "-d",
+                    "--name",
+                    gateway,
+                    "--network",
+                    network,
+                    "-p",
+                    "127.0.0.1:14001:4000",
+                    "-v",
+                    f"{secrets}:/var/run/secrets/llm-gateway:ro",
+                    "-e",
+                    f"PROVIDER_API_BASE=http://{mock}:8080/v1",
+                    "-e",
+                    f"REDIS_URL=redis://{redis}:6379/0",
+                    image,
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
             base = "http://127.0.0.1:14001"
             for _ in range(90):
                 try:
@@ -76,28 +134,63 @@ def run(calls: int, image: str) -> int:
                 except (OSError, urllib.error.URLError, TimeoutError):
                     time.sleep(1)
             else:
-                logs = subprocess.run(["docker", "logs", gateway], check=False, capture_output=True, text=True)
-                raise RuntimeError(f"gateway did not become ready:\n{logs.stdout[-4000:]}{logs.stderr[-4000:]}")
+                logs = subprocess.run(
+                    ["docker", "logs", gateway],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                raise RuntimeError(
+                    f"gateway did not become ready:\n{logs.stdout[-4000:]}{logs.stderr[-4000:]}"
+                )
 
             mock_python = "/app/.venv/bin/python"
-            control_code = ("import json,sys,urllib.request; r=urllib.request.Request("
-                            "'http://127.0.0.1:8080/_control', data=sys.argv[1].encode(), "
-                            "headers={'Content-Type':'application/json'}, method='POST'); urllib.request.urlopen(r).read()")
-            seen_code = ("import urllib.request; print(urllib.request.urlopen("
-                         "'http://127.0.0.1:8080/_seen').read().decode())")
+            control_code = (
+                "import json,sys,urllib.request; r=urllib.request.Request("
+                "'http://127.0.0.1:8080/_control', data=sys.argv[1].encode(), "
+                "headers={'Content-Type':'application/json'}, method='POST'); urllib.request.urlopen(r).read()"
+            )
+            seen_code = (
+                "import urllib.request; print(urllib.request.urlopen("
+                "'http://127.0.0.1:8080/_seen').read().decode())"
+            )
 
             def set_rules(rules: dict) -> None:
-                subprocess.run(["docker", "exec", mock, mock_python, "-c", control_code,
-                                json.dumps({"reset": True, "rules": rules})], check=True, stdout=subprocess.DEVNULL)
+                subprocess.run(
+                    [
+                        "docker",
+                        "exec",
+                        mock,
+                        mock_python,
+                        "-c",
+                        control_code,
+                        json.dumps({"reset": True, "rules": rules}),
+                    ],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                )
 
             def provider_calls() -> int:
-                output = subprocess.check_output(["docker", "exec", mock, mock_python, "-c", seen_code])
+                output = subprocess.check_output(
+                    ["docker", "exec", mock, mock_python, "-c", seen_code]
+                )
                 return sum(json.loads(output)["calls"].values())
 
-            body = {"model": "petrosa-primary", "messages": [{"role": "user", "content": "load"}]}
+            body = {
+                "model": "petrosa-primary",
+                "messages": [{"role": "user", "content": "load"}],
+            }
             # The provider returns an unscripted 429 for the first request. The real
             # hook must propagate it and Redis must refuse the next request locally.
-            set_rules({PRIMARY: {"status": 429, "headers": {"retry-after": "0.01"}, "times": 1}})
+            set_rules(
+                {
+                    PRIMARY: {
+                        "status": 429,
+                        "headers": {"retry-after": "0.01"},
+                        "times": 1,
+                    }
+                }
+            )
             results = [request(base, "load-test-cio", body)]
             time.sleep(1.0)
             set_rules({})
@@ -106,11 +199,19 @@ def run(calls: int, image: str) -> int:
             for _ in range(max(0, min(calls - 2, 3))):
                 results.append(request(base, "load-test-cio", body))
                 time.sleep(0.1)
-            durations = sorted(duration for status, duration in results if status == 200)
-            p95 = durations[max(0, int(len(durations) * 0.95) - 1)] if durations else float("inf")
+            durations = sorted(
+                duration for status, duration in results if status == 200
+            )
+            p95 = (
+                durations[max(0, int(len(durations) * 0.95) - 1)]
+                if durations
+                else float("inf")
+            )
             throttles = sum(status == 429 for status, _ in results)
-            print(f"load-test calls={len(results)} provider_calls={provider_calls()} "
-                  f"cio_p95_wait_s={p95:.3f} provider_429s={throttles} settled_status={settled[0]} redis=enabled")
+            print(
+                f"load-test calls={len(results)} provider_calls={provider_calls()} "
+                f"cio_p95_wait_s={p95:.3f} provider_429s={throttles} settled_status={settled[0]} redis=enabled"
+            )
             # Mutation guard: the proxy path must have admitted more than the
             # single 429 attempt, and the post-cooldown request must succeed.
             return int(
@@ -121,10 +222,18 @@ def run(calls: int, image: str) -> int:
             )
         finally:
             for container in (gateway, mock, redis):
-                subprocess.run(["docker", "rm", "-f", container], check=False, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL)
-            subprocess.run(["docker", "network", "rm", network], check=False, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL)
+                subprocess.run(
+                    ["docker", "rm", "-f", container],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            subprocess.run(
+                ["docker", "network", "rm", network],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
 
 
 def main() -> int:
