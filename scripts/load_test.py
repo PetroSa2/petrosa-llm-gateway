@@ -42,6 +42,25 @@ def request(
         return error.code, time.monotonic() - started
 
 
+def run_gate(
+    results: list[tuple[int, float]], settled: tuple[int, float], provider_calls: int
+) -> tuple[bool, float, int]:
+    """Return gate status and metrics; each failure mode is independently required."""
+    durations = sorted(duration for status, duration in results if status == 200)
+    p95 = (
+        durations[max(0, int(len(durations) * 0.95) - 1)] if durations else float("inf")
+    )
+    throttles = sum(status == 429 for status, _ in results)
+    passed = (
+        bool(durations)
+        and p95 <= CIO_DEADLINE_S
+        and settled[0] == 200
+        and throttles == 1
+        and provider_calls > throttles
+    )
+    return passed, p95, throttles
+
+
 def run(calls: int, image: str) -> int:
     with tempfile.TemporaryDirectory(prefix="llm-gateway-load-") as directory:
         secrets = Path(directory)
@@ -199,27 +218,14 @@ def run(calls: int, image: str) -> int:
             for _ in range(max(0, min(calls - 2, 3))):
                 results.append(request(base, "load-test-cio", body))
                 time.sleep(0.1)
-            durations = sorted(
-                duration for status, duration in results if status == 200
-            )
-            p95 = (
-                durations[max(0, int(len(durations) * 0.95) - 1)]
-                if durations
-                else float("inf")
-            )
-            throttles = sum(status == 429 for status, _ in results)
+            calls_seen = provider_calls()
+            passed, p95, throttles = run_gate(results, settled, calls_seen)
             print(
-                f"load-test calls={len(results)} provider_calls={provider_calls()} "
-                f"cio_p95_wait_s={p95:.3f} provider_429s={throttles} settled_status={settled[0]} redis=enabled"
+                f"load-test calls={len(results)} provider_calls={calls_seen} "
+                f"cio_p95_wait_s={p95:.3f} provider_429s={throttles} "
+                f"settled_status={settled[0]} redis=enabled"
             )
-            # Mutation guard: the proxy path must have admitted more than the
-            # single 429 attempt, and the post-cooldown request must succeed.
-            return int(
-                p95 > CIO_DEADLINE_S
-                or settled[0] != 200
-                or throttles != 1
-                or provider_calls() <= throttles
-            )
+            return int(not passed)
         finally:
             for container in (gateway, mock, redis):
                 subprocess.run(
