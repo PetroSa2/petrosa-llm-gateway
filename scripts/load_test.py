@@ -80,10 +80,10 @@ def run(calls: int, image: str) -> int:
                 raise RuntimeError(f"gateway did not become ready:\n{logs.stdout[-4000:]}{logs.stderr[-4000:]}")
 
             mock_python = "/app/.venv/bin/python"
-            control_code = ("import json,sys,urllib.request; r=urllib.request.Request(" 
+            control_code = ("import json,sys,urllib.request; r=urllib.request.Request("
                             "'http://127.0.0.1:8080/_control', data=sys.argv[1].encode(), "
                             "headers={'Content-Type':'application/json'}, method='POST'); urllib.request.urlopen(r).read()")
-            seen_code = ("import urllib.request; print(urllib.request.urlopen(" 
+            seen_code = ("import urllib.request; print(urllib.request.urlopen("
                          "'http://127.0.0.1:8080/_seen').read().decode())")
 
             def set_rules(rules: dict) -> None:
