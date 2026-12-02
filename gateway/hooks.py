@@ -228,6 +228,12 @@ class GatewayPolicy:
         cls = request_class(auth_metadata, self.scheduler.config)
         alias = self._alias(data.get("model"))
         try:
+            state = await self.rates.load()
+            if throttled(state, now):
+                raise SchedulingRefused(
+                    "account_throttled",
+                    f"provider account cooling down for {state.cooldown_until - now:.1f}s",
+                )
             budget = budget_from_headers(headers)
             await self.scheduler.admit(cls, budget)
         except SchedulingRefused as refused:
