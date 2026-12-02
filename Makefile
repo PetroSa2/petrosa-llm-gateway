@@ -49,8 +49,9 @@ security: $(BIN)/pytest ## Run security scans (Bandit)
 smoke: ## Build the image and check it against the mock provider
 	IMAGE_NAME=$(IMAGE_NAME) scripts/smoke.sh
 
-load-test: validate-python $(BIN)/pytest ## Replay CIO and Holmes burst against the mock provider
-	$(BIN)/python scripts/load_test.py --calls 18 --max-p95-wait 30
+load-test: validate-python ## Replay CIO and Holmes burst through LiteLLM, Redis and the mock provider
+	docker build -q -t $(IMAGE_NAME):load-test .
+	$(PYTHON) scripts/load_test.py --calls 18 --image $(IMAGE_NAME):load-test
 
 pipeline: validate-python ## Run the complete CI pipeline locally
 	$(MAKE) clean

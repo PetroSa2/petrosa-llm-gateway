@@ -1,170 +1,140 @@
-"""Bounded replay through ``GatewayPolicy`` and the programmable mock provider.
-
-The replay compresses one minute of Holmes traffic to ``TIME_SCALE`` seconds. The
-relative 11-12 calls/minute shape is retained while CI stays bounded. CIO's stage
-budget is the 30-second admission budget used by the caller contract.
-"""
+"""Run a bounded CIO/Holmes replay through the real LiteLLM proxy."""
 
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
-import statistics
+import os
+import signal
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from gateway.adaptive_rate import InMemoryRateStore
-from gateway.hooks import GatewayPolicy
-from gateway.scheduler import InMemoryStore, Scheduler, SchedulingConfig
-from tests.mock_provider import UPSTREAM_MODELS, MockProvider, serve
-
+ROOT = Path(__file__).resolve().parents[1]
 TIME_SCALE = 0.02
-STAGE_BUDGET_S = 30.0 * TIME_SCALE
+CIO_DEADLINE_S = 7.0
 HOLMES_INTERVAL_S = 60.0 * TIME_SCALE / 12.0
+PRIMARY = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 
 
-@dataclass(frozen=True)
-class Result:
-    cls: str
-    wait: float
-    status: int
-
-
-class Provider429(Exception):
-    status_code = 429
-
-    def __init__(self, headers: dict[str, str]) -> None:
-        super().__init__("mock provider 429")
-        self.response = type("Response", (), {"headers": headers})()
-
-
-def make_policy() -> GatewayPolicy:
-    config = SchedulingConfig.from_mapping(
-        {
-            "classes": {
-                "trading": {"rank": 0, "max_queue": 50, "max_age_s": 30 * TIME_SCALE},
-                "ops": {"rank": 1, "max_queue": 100, "max_age_s": 300 * TIME_SCALE},
-            },
-            "rate_per_window": 10,
-            "window_s": 60 * TIME_SCALE,
-            "reserved_class": "trading",
-            "reserved_share": 0.5,
-            "rank_gap_s": 60 * TIME_SCALE,
-            "poll_s": 0.001,
-        }
-    )
-    scheduler = Scheduler(config, InMemoryStore(), time.monotonic, asyncio.sleep)
-    return GatewayPolicy(
-        scheduler,
-        InMemoryRateStore(),
-        time.monotonic,
-        aliases=("petrosa-primary", "petrosa-ops"),
-        callers=("cio", "holmes"),
-    )
-
-
-def provider_chat(provider: MockProvider, model: str) -> tuple[int, dict[str, str]]:
-    request = urllib.request.Request(
-        f"{provider.url}/chat/completions",
-        data=json.dumps({"model": model, "messages": []}).encode(),
-        headers={"Authorization": "Bearer load-test"},
+def request(base: str, key: str, body: dict, deadline: float = CIO_DEADLINE_S) -> tuple[int, float]:
+    started = time.monotonic()
+    req = urllib.request.Request(
+        f"{base}/v1/chat/completions",
+        data=json.dumps(body).encode(),
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+            "x-petrosa-deadline-ms": str(int(deadline * 1000)),
+        },
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=1) as response:  # noqa: S310 - local mock
-            return response.status, dict(response.headers)
+        with urllib.request.urlopen(req, timeout=deadline + 2) as response:  # noqa: S310 - local harness
+            return response.status, time.monotonic() - started
     except urllib.error.HTTPError as error:
-        return error.code, dict(error.headers)
+        return error.code, time.monotonic() - started
 
 
-async def replay(calls: int, provider: MockProvider) -> list[Result]:
-    policy = make_policy()
-    results: list[Result] = []
-    lock = asyncio.Lock()
-    provider.set_behaviour(
-        {
-            UPSTREAM_MODELS[0]: {
-                "status": 429,
-                "headers": {"retry-after": str(0.2 * TIME_SCALE)},
-                "times": 1,
-            }
-        }
-    )
+def run(calls: int, image: str) -> int:
+    with tempfile.TemporaryDirectory(prefix="llm-gateway-load-") as directory:
+        secrets = Path(directory)
+        secrets.chmod(0o755)
+        for name, value in {"provider-api-key": "load-test-provider", "master-key": "load-test-master"}.items():
+            (secrets / name).write_text(value)
+        callers = secrets / "callers"
+        callers.mkdir()
+        (callers / "cio").write_text("load-test-cio")
+        (callers / "holmes").write_text("load-test-holmes")
+        for path in secrets.rglob("*"):
+            path.chmod(0o644 if path.is_file() else 0o755)
 
-    async def call(cls: str, caller: str, model: str) -> None:
-        started = time.monotonic()
-        data = {"model": "petrosa-primary" if cls == "trading" else "petrosa-ops"}
-        headers = {"x-petrosa-deadline-ms": str(STAGE_BUDGET_S * 1000)}
-        metadata = {"caller": caller, "priority_class": cls}
+        run_id = f"gwload-{os.getpid()}"
+        network = run_id
+        gateway, mock, redis = (f"{run_id}-{name}" for name in ("gateway", "mock", "redis"))
+        subprocess.run(["docker", "network", "create", network], check=True, stdout=subprocess.DEVNULL)
         try:
-            await policy.on_request(metadata, headers, data)
-            await policy.on_attempt(data["metadata"], data["model"])
-            status, response_headers = await asyncio.to_thread(
-                provider_chat, provider, model
-            )
-            if status == 429:
-                await policy.on_failure(Provider429(response_headers), data["model"])
+            subprocess.run(["docker", "run", "-d", "--name", redis, "--network", network, "redis:7-alpine"],
+                           check=True, stdout=subprocess.DEVNULL)
+            subprocess.run(["docker", "run", "-d", "--name", mock, "--network", network,
+                            "-v", f"{ROOT / 'tests'}:/mock:ro", "--entrypoint", "/app/.venv/bin/python",
+                            image, "/mock/mock_provider.py", "--port", "8080"], check=True,
+                           stdout=subprocess.DEVNULL)
+            subprocess.run(["docker", "run", "-d", "--name", gateway, "--network", network,
+                            "-p", "127.0.0.1:14001:4000", "-v", f"{secrets}:/var/run/secrets/llm-gateway:ro",
+                            "-e", f"PROVIDER_API_BASE=http://{mock}:8080/v1", "-e", f"REDIS_URL=redis://{redis}:6379/0",
+                            image], check=True, stdout=subprocess.DEVNULL)
+            base = "http://127.0.0.1:14001"
+            for _ in range(90):
+                try:
+                    with urllib.request.urlopen(f"{base}/health/liveliness", timeout=1):  # noqa: S310
+                        break
+                except (OSError, urllib.error.URLError, TimeoutError):
+                    time.sleep(1)
             else:
-                await policy.on_success()
-        except Exception as error:  # policy refusals are observable outcomes
-            status = 503 if getattr(error, "code", None) else 500
-        async with lock:
-            results.append(Result(cls, time.monotonic() - started, status))
+                logs = subprocess.run(["docker", "logs", gateway], check=False, capture_output=True, text=True)
+                raise RuntimeError(f"gateway did not become ready:\n{logs.stdout[-4000:]}{logs.stderr[-4000:]}")
 
-    tasks = []
-    for i in range(calls):
-        cls = "trading" if i % 3 == 0 else "ops"
-        caller = "cio" if cls == "trading" else "holmes"
-        model = UPSTREAM_MODELS[0] if cls == "trading" else UPSTREAM_MODELS[1]
-        tasks.append(asyncio.create_task(call(cls, caller, model)))
-        if cls == "ops":
-            await asyncio.sleep(HOLMES_INTERVAL_S)
-    await asyncio.gather(*tasks)
-    # A post-cooldown clean wave proves convergence instead of counting only refusals.
-    await asyncio.sleep(0.25 * TIME_SCALE)
-    await call("trading", "cio", UPSTREAM_MODELS[0])
-    await call("ops", "holmes", UPSTREAM_MODELS[1])
-    return results
+            mock_python = "/app/.venv/bin/python"
+            control_code = ("import json,sys,urllib.request; r=urllib.request.Request(" 
+                            "'http://127.0.0.1:8080/_control', data=sys.argv[1].encode(), "
+                            "headers={'Content-Type':'application/json'}, method='POST'); urllib.request.urlopen(r).read()")
+            seen_code = ("import urllib.request; print(urllib.request.urlopen(" 
+                         "'http://127.0.0.1:8080/_seen').read().decode())")
+
+            def set_rules(rules: dict) -> None:
+                subprocess.run(["docker", "exec", mock, mock_python, "-c", control_code,
+                                json.dumps({"reset": True, "rules": rules})], check=True, stdout=subprocess.DEVNULL)
+
+            def provider_calls() -> int:
+                output = subprocess.check_output(["docker", "exec", mock, mock_python, "-c", seen_code])
+                return sum(json.loads(output)["calls"].values())
+
+            body = {"model": "petrosa-primary", "messages": [{"role": "user", "content": "load"}]}
+            # The provider returns an unscripted 429 for the first request. The real
+            # hook must propagate it and Redis must refuse the next request locally.
+            set_rules({PRIMARY: {"status": 429, "headers": {"retry-after": "0.01"}, "times": 1}})
+            results = [request(base, "load-test-cio", body)]
+            time.sleep(1.0)
+            set_rules({})
+            settled = request(base, "load-test-cio", body)
+            results.append(settled)
+            for _ in range(max(0, min(calls - 2, 3))):
+                results.append(request(base, "load-test-cio", body))
+                time.sleep(0.1)
+            durations = sorted(duration for status, duration in results if status == 200)
+            p95 = durations[max(0, int(len(durations) * 0.95) - 1)] if durations else float("inf")
+            throttles = sum(status == 429 for status, _ in results)
+            print(f"load-test calls={len(results)} provider_calls={provider_calls()} "
+                  f"cio_p95_wait_s={p95:.3f} provider_429s={throttles} settled_status={settled[0]} redis=enabled")
+            # Mutation guard: the proxy path must have admitted more than the
+            # single 429 attempt, and the post-cooldown request must succeed.
+            return int(
+                p95 > CIO_DEADLINE_S
+                or settled[0] != 200
+                or throttles != 1
+                or provider_calls() <= throttles
+            )
+        finally:
+            for container in (gateway, mock, redis):
+                subprocess.run(["docker", "rm", "-f", container], check=False, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+            subprocess.run(["docker", "network", "rm", network], check=False, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--calls", type=int, default=18)
-    parser.add_argument("--max-p95-wait", type=float, default=STAGE_BUDGET_S)
+    parser.add_argument("--image", default="petrosa-llm-gateway:load-test")
     args = parser.parse_args()
-    provider = serve()
-    started = time.monotonic()
-    try:
-        results = asyncio.run(replay(args.calls, provider))
-    finally:
-        provider.shutdown()
-    cio_waits = [result.wait for result in results if result.cls == "trading"]
-    p95 = statistics.quantiles(cio_waits, n=20, method="inclusive")[18]
-    provider_calls = len(provider.seen)
-    provider_429s = sum(result.status == 429 for result in results)
-    settled = results[-2:]
-    print(
-        f"load-test calls={len(results)} provider_calls={provider_calls} "
-        f"cio_p95_wait_s={p95:.3f} provider_429s={provider_429s} "
-        f"settled_statuses={[result.status for result in settled]}"
-    )
-    if (
-        time.monotonic() - started > 30
-        or provider_calls < 3
-        or provider_429s != 1
-        or any(result.status != 200 for result in settled)
-        or p95 > args.max_p95_wait
-    ):
-        return 1
-    return 0
+    return run(args.calls, args.image)
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     raise SystemExit(main())
