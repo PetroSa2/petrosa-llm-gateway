@@ -242,6 +242,58 @@ def run(calls: int, image: str) -> int:
             )
 
 
+def build_commands(
+    network: str, gateway: str, mock: str, redis: str, image: str, secrets: Path
+) -> tuple[list[str], list[str], list[str]]:
+    """Build the Redis, provider, and gateway commands used by the integration harness."""
+    redis_command = [
+        "docker",
+        "run",
+        "-d",
+        "--name",
+        redis,
+        "--network",
+        network,
+        "redis:7-alpine",
+    ]
+    mock_command = [
+        "docker",
+        "run",
+        "-d",
+        "--name",
+        mock,
+        "--network",
+        network,
+        "-v",
+        f"{ROOT / 'tests'}:/mock:ro",
+        "--entrypoint",
+        "/app/.venv/bin/python",
+        image,
+        "/mock/mock_provider.py",
+        "--port",
+        "8080",
+    ]
+    gateway_command = [
+        "docker",
+        "run",
+        "-d",
+        "--name",
+        gateway,
+        "--network",
+        network,
+        "-p",
+        "127.0.0.1:14001:4000",
+        "-v",
+        f"{secrets}:/var/run/secrets/llm-gateway:ro",
+        "-e",
+        f"PROVIDER_API_BASE=http://{mock}:8080/v1",
+        "-e",
+        f"REDIS_URL=redis://{redis}:6379/0",
+        image,
+    ]
+    return redis_command, mock_command, gateway_command
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--calls", type=int, default=18)

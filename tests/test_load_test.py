@@ -29,3 +29,26 @@ def test_gate_rejects_deadline_regression() -> None:
 def test_gate_rejects_scripted_429_count() -> None:
     results = [(429, 0.1), (429, 0.1), (200, 0.2)]
     assert not load_test.run_gate(results, (200, 0.2), 3)[0]
+
+
+def test_gate_rejects_failed_settled_request() -> None:
+    results = [(429, 0.1), (200, 0.2)]
+    assert not load_test.run_gate(results, (503, 0.2), 2)[0]
+
+
+def test_gate_rejects_no_successful_proxy_requests() -> None:
+    results = [(429, 0.1), (503, 0.2)]
+    passed, p95, throttles = load_test.run_gate(results, (503, 0.2), 1)
+    assert not passed
+    assert p95 == float("inf")
+    assert throttles == 1
+
+
+def test_build_commands_wire_proxy_to_redis_and_mock(tmp_path: Path) -> None:
+    redis, mock, gateway = load_test.build_commands(
+        "net", "gw", "mock", "redis", "image:tag", tmp_path
+    )
+    assert redis[-1] == "redis:7-alpine"
+    assert "/mock/mock_provider.py" in mock
+    assert "REDIS_URL=redis://redis:6379/0" in gateway
+    assert "PROVIDER_API_BASE=http://mock:8080/v1" in gateway
