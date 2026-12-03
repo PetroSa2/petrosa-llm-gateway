@@ -229,7 +229,7 @@ async def test_seeded_cio_holmes_workload_with_429_cooldown_and_recovery():
     in_cool = [r for r in records if t429 <= r["sent"] < cool_end]
     assert in_cool
     assert all(
-        r["out"] in {"account_throttled", "deadline_unmeetable"}
+        r["out"] == "account_throttled"
         and r["at"] == r["sent"]
         for r in in_cool
     )
@@ -237,7 +237,7 @@ async def test_seeded_cio_holmes_workload_with_429_cooldown_and_recovery():
     # Recovery: starts resume after the cool-down at the halved, shared rate.
     assert [s for s in started if s >= cool_end]
     state = replicas["state"]
-    assert state.rpm >= 5.0 and state.throttles == 1
+    assert state.rpm == 6.0 and state.throttles == 1
     # CIO: started within its 7 s budget, or refused at once (never queued past it).
     for r in (r for r in records if r["name"].startswith("cio")):
         if r["out"] == "started":
