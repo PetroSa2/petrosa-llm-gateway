@@ -229,9 +229,7 @@ async def test_seeded_cio_holmes_workload_with_429_cooldown_and_recovery():
     in_cool = [r for r in records if t429 <= r["sent"] < cool_end]
     assert in_cool
     assert all(
-        r["out"] == "account_throttled"
-        and r["at"] == r["sent"]
-        for r in in_cool
+        r["out"] == "account_throttled" and r["at"] == r["sent"] for r in in_cool
     )
     assert {int(r["name"].split("-")[1].rstrip("ab")) % 2 for r in in_cool} == {0, 1}
     # Recovery: starts resume after the cool-down at the halved, shared rate.
