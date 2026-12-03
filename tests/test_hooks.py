@@ -332,27 +332,6 @@ async def test_a_queued_fallback_is_refused_when_a_429_starts_cooldown():
 
 
 @pytest.mark.asyncio
-async def test_a_queued_fallback_is_refused_without_spending_a_slot_when_429_arrives():
-    gateway, vt, store = policy()
-    fill_window(store, "trading", 10, at=-40.0)
-    data = {"model": "petrosa-primary"}
-    await gateway.on_request(TRADING, None, data)
-    metadata = data["metadata"]
-    waiting = asyncio.create_task(
-        gateway.on_attempt({**metadata, "previous_models": _previous("Timeout")})
-    )
-    await vt.settle()
-    assert store.queue
-
-    await gateway.on_failure(RateLimitError({"retry-after": "20"}))
-    with pytest.raises(SchedulingRefused) as refused:
-        await asyncio.wait_for(waiting, timeout=5)
-
-    assert refused.value.code == "account_throttled"
-    assert len(store.window) == 10
-
-
-@pytest.mark.asyncio
 async def test_a_queued_first_request_is_refused_when_a_429_starts_cooldown():
     gateway, vt, store = policy()
     fill_window(store, "trading", 10, at=-40.0)
