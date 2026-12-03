@@ -92,6 +92,16 @@ def test_build_scheduler_is_local_without_redis(tmp_path):
     assert scheduler.config.rate_per_window == 10
 
 
+@pytest.mark.asyncio
+async def test_build_scheduler_uses_rate_store_for_cooldown(tmp_path):
+    rates = InMemoryRateStore(RateState(cooldown_until=42.0))
+    scheduler = hooks.build_scheduler(
+        {"GATEWAY_SCHEDULING": _config_file(tmp_path)}, rates
+    )
+
+    assert await scheduler.cooldown() == 42.0
+
+
 def test_build_scheduler_shares_state_in_redis_when_configured(tmp_path):
     scheduler = hooks.build_scheduler(
         {
