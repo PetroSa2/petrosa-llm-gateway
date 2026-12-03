@@ -184,6 +184,35 @@ async def test_every_later_attempt_takes_its_own_slot():
 
 
 @pytest.mark.asyncio
+async def test_an_attempt_is_refused_during_provider_cooldown():
+    gateway, vt, store = policy()
+    vt.now = 10.0
+    await gateway.on_failure(RateLimitError({"retry-after": "7"}))
+
+    with pytest.raises(SchedulingRefused) as refused:
+        await gateway.on_attempt({})
+
+    assert refused.value.code == "account_throttled"
+    assert refused.value.detail == "provider account cooling down for 7.0s"
+    assert store.window == []
+
+
+@pytest.mark.asyncio
+async def test_an_attempt_uses_remaining_provider_cooldown_in_refusal():
+    gateway, vt, store = policy()
+    vt.now = 10.0
+    await gateway.on_failure(RateLimitError({"retry-after": "7"}))
+    vt.now = 12.5
+
+    with pytest.raises(SchedulingRefused) as refused:
+        await gateway.on_attempt({})
+
+    assert refused.value.code == "account_throttled"
+    assert refused.value.detail == "provider account cooling down for 4.5s"
+    assert store.window == []
+
+
+@pytest.mark.asyncio
 async def test_no_attempt_follows_a_429_on_the_same_account():
     gateway, _, store = policy()
 
