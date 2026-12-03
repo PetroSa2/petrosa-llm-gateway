@@ -262,6 +262,21 @@ async def test_on_request_admits_when_cooldown_has_expired():
 
 
 @pytest.mark.asyncio
+async def test_on_request_uses_remaining_cooldown_in_refusal():
+    gateway, vt, store = policy()
+    vt.now = 10.0
+    await gateway.on_failure(RateLimitError({"retry-after": "7"}))
+    vt.now = 12.5
+
+    with pytest.raises(SchedulingRefused) as refused:
+        await gateway.on_request(TRADING, None, {"model": "petrosa-primary"})
+
+    assert refused.value.code == "account_throttled"
+    assert refused.value.detail == "provider account cooling down for 4.5s"
+    assert store.queue == {}
+
+
+@pytest.mark.asyncio
 async def test_a_queued_fallback_is_refused_when_a_429_starts_cooldown():
     gateway, vt, store = policy()
     data = {"model": "petrosa-primary"}
