@@ -250,6 +250,18 @@ async def test_on_request_checks_shared_cooldown_before_admission():
 
 
 @pytest.mark.asyncio
+async def test_on_request_admits_when_cooldown_has_expired():
+    gateway, vt, store = policy()
+    vt.now = 10.0
+    await gateway.on_failure(RateLimitError({"retry-after": "7"}))
+    vt.now = 17.0
+
+    await gateway.on_request(TRADING, None, {"model": "petrosa-primary"})
+
+    assert len(store.window) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_queued_fallback_is_refused_when_a_429_starts_cooldown():
     gateway, vt, store = policy()
     data = {"model": "petrosa-primary"}
