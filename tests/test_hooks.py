@@ -344,7 +344,7 @@ async def test_a_queued_first_request_is_refused_when_a_429_starts_cooldown():
     await vt.run_until(waiting.done, limit_s=10.0)
 
     with pytest.raises(SchedulingRefused) as refused:
-        await waiting
+        await asyncio.wait_for(waiting, timeout=5)
     assert refused.value.code == "account_throttled"
     assert len(store.window) == 10
 
