@@ -33,9 +33,10 @@ WINDOW_S = 60.0 * TIME_SCALE
 #: Measured 2026-11-05: Holmes sends 11-12 calls a minute in a burst.
 HOLMES_INTERVAL_S = 60.0 / 12.0 * TIME_SCALE
 CIO_INTERVAL_S = 30.0 * TIME_SCALE
-#: The gateway starts at 10 calls per window; the mock provider takes only 6.
+#: The gateway starts at 10 calls per window; the mock provider takes only 6 in 80% of a
+#: window, so one halving (5 per window) settles it with margin for start-to-arrival skew.
 SEED_RPM = 10.0 * 60.0 / WINDOW_S
-CEILING = {"limit": 6, "window_s": WINDOW_S, "retry_after": 1}
+CEILING = {"limit": 6, "window_s": 0.8 * WINDOW_S, "retry_after": 1}
 #: The AIMD settles inside the warm-up; every request that arrives after it must succeed.
 WARMUP_S = 2 * WINDOW_S
 SETTLED_S = 4 * WINDOW_S
