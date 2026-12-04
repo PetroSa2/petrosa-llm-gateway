@@ -181,9 +181,12 @@ async def test_a_request_gets_its_class_deadline_and_a_timeout_that_leaves_room_
 @pytest.mark.asyncio
 async def test_every_later_attempt_takes_its_own_slot():
     gateway, vt, store = policy()
-    data = {"model": "petrosa-primary"}
-    await gateway.on_request(TRADING, None, data)
-    metadata = data["metadata"]
+    metadata = {
+        "model_group": "petrosa-primary",
+        "petrosa_class": "trading",
+        "petrosa_caller": "cio",
+        "previous_models": _previous("Timeout"),
+    }
 
     await gateway.on_attempt(metadata)  # the first attempt: already admitted
     assert len(store.window) == 1
@@ -353,15 +356,19 @@ async def test_a_queued_first_request_is_refused_when_a_429_starts_cooldown():
 async def test_a_queued_fallback_is_refused_without_spending_a_slot_when_429_arrives():
     gateway, vt, store = policy()
     fill_window(store, "trading", 10, at=-40.0)
-    data = {"model": "petrosa-primary"}
-    await gateway.on_request(TRADING, None, data)
-    metadata = data["metadata"]
+    metadata = {
+        "model_group": "petrosa-primary",
+        "petrosa_class": "trading",
+        "petrosa_caller": "cio",
+        "previous_models": _previous("Timeout"),
+    }
     waiting = asyncio.create_task(
         gateway.on_attempt({**metadata, "previous_models": _previous("Timeout")})
     )
     await vt.settle()
     assert store.queue
     await gateway.on_failure(RateLimitError({"retry-after": "20"}))
+    await vt.run_until(waiting.done, limit_s=5.0)
 
     with pytest.raises(SchedulingRefused) as refused:
         await asyncio.wait_for(waiting, timeout=5.0)
