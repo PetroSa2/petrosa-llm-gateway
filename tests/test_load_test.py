@@ -230,6 +230,26 @@ def test_run_reports_unready_gateway_and_cleans_up(
     assert ["docker", "network", "rm", "gwload-456"] in commands
 
 
+def test_run_retries_the_rate_seed_and_reports_unready_mock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seeds: list[list[str]] = []
+    monkeypatch.setattr(load_test.time, "sleep", lambda _: None)
+    monkeypatch.setattr(load_test, "wait_for", lambda url, _tries: "liveliness" in url)
+
+    def fake_run(command: list[str], **_: object) -> object:
+        if "redis-cli" in command:
+            seeds.append(command)
+        code = 1 if "redis-cli" in command and len(seeds) == 1 else 0
+        return type("R", (), {"returncode": code})()
+
+    monkeypatch.setattr(load_test.subprocess, "run", fake_run)
+
+    with pytest.raises(RuntimeError, match="mock provider did not become ready"):
+        load_test.run(1.0, "image:tag")
+    assert len(seeds) == 2
+
+
 def test_drive_sends_both_callers_and_marks_settled_requests(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
