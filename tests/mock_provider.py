@@ -33,6 +33,10 @@ class MockProvider(ThreadingHTTPServer):
         #: Per upstream model (or "*" for all): {"status", "delay_s", "headers", "times"}.
         #: Set with POST /_control; "times" counts down and the rule ends at 0 (absent = forever).
         self.behaviour: dict[str, dict] = {}
+        #: Provider rate ceiling, set with POST /_control {"ceiling": {"limit", "window_s",
+        #: "retry_after"}}: more than ``limit`` answered calls inside ``window_s`` get a 429.
+        self.ceiling: dict | None = None
+        self.accepted: list[float] = []
 
     def take_rule(self, model: str | None) -> dict | None:
         """The rule for ``model`` (or the catch-all), consuming one use of it."""
@@ -47,6 +51,19 @@ class MockProvider(ThreadingHTTPServer):
                         del self.behaviour[key]
                 return dict(rule)
         return None
+
+    def over_ceiling(self) -> dict | None:
+        """The ceiling when this call exceeds it; else record the call."""
+        with self.lock:
+            if self.ceiling is None:
+                return None
+            now = time.monotonic()
+            window = float(self.ceiling["window_s"])
+            self.accepted = [t for t in self.accepted if t > now - window]
+            if len(self.accepted) >= int(self.ceiling["limit"]):
+                return dict(self.ceiling)
+            self.accepted.append(now)
+            return None
 
     @property
     def url(self) -> str:
@@ -110,6 +127,10 @@ class _Handler(BaseHTTPRequestHandler):
             with self.server.lock:
                 if payload.get("reset"):
                     self.server.behaviour.clear()
+                    self.server.ceiling = None
+                    self.server.accepted.clear()
+                if "ceiling" in payload:
+                    self.server.ceiling = payload["ceiling"]
                 for model, rule in (payload.get("rules") or {}).items():
                     self.server.behaviour[model] = dict(rule)
             self._reply(200, {"behaviour": self.server.behaviour})
@@ -132,6 +153,14 @@ class _Handler(BaseHTTPRequestHandler):
                 return
         if not self.path.rstrip("/").endswith("/chat/completions"):
             self._reply(404, {"error": {"message": "not found"}})
+            return
+        ceiling = self.server.over_ceiling()
+        if ceiling is not None:
+            self._reply(
+                429,
+                {"error": {"message": "mock rate ceiling", "type": "mock"}},
+                headers={"retry-after": ceiling.get("retry_after", 1)},
+            )
             return
         self._reply(
             200,

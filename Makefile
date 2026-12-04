@@ -7,7 +7,7 @@ BIN := $(VENV)/bin
 COVERAGE_THRESHOLD := 40
 IMAGE_NAME := petrosa-llm-gateway
 
-.PHONY: help setup clean format lint type-check test security smoke pipeline validate-python
+.PHONY: help setup clean format lint type-check test security smoke load-test pipeline validate-python
 .DEFAULT_GOAL := help
 
 help: ## Show this help message
@@ -48,6 +48,10 @@ security: $(BIN)/pytest ## Run security scans (Bandit)
 
 smoke: ## Build the image and check it against the mock provider
 	IMAGE_NAME=$(IMAGE_NAME) scripts/smoke.sh
+
+load-test: validate-python ## Replay CIO and Holmes burst through LiteLLM, Redis and the mock provider
+	docker build -q -t $(IMAGE_NAME):load-test .
+	$(PYTHON) scripts/load_test.py --duration 36 --image $(IMAGE_NAME):load-test
 
 pipeline: validate-python ## Run the complete CI pipeline locally
 	$(MAKE) clean
