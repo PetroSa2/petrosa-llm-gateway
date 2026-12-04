@@ -52,3 +52,23 @@ def test_build_commands_wire_proxy_to_redis_and_mock(tmp_path: Path) -> None:
     assert "/mock/mock_provider.py" in mock
     assert "REDIS_URL=redis://redis:6379/0" in gateway
     assert "PROVIDER_API_BASE=http://mock:8080/v1" in gateway
+
+
+def test_build_commands_mounts_secrets_and_exposes_gateway_port(tmp_path: Path) -> None:
+    _, _, gateway = load_test.build_commands(
+        "net", "gw", "mock", "redis", "image:tag", tmp_path
+    )
+    assert "127.0.0.1:14001:4000" in gateway
+    assert f"{tmp_path}:/var/run/secrets/llm-gateway:ro" in gateway
+
+
+def test_gate_rejects_no_provider_calls() -> None:
+    results = [(429, 0.1), (200, 0.2)]
+    assert not load_test.run_gate(results, (200, 0.2), 0)[0]
+
+
+def test_gate_uses_the_slowest_successful_call_for_p95() -> None:
+    results = [(429, 0.1), *[(200, 0.1)] * 18, (200, 7.1), (200, 7.2)]
+    passed, p95, _ = load_test.run_gate(results, (200, 0.1), 21)
+    assert not passed
+    assert p95 == 7.1
