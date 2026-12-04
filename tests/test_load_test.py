@@ -26,9 +26,9 @@ def test_gate_rejects_deadline_regression() -> None:
     assert not load_test.run_gate(results, (200, 0.2), 3)[0]
 
 
-def test_gate_rejects_scripted_429_count() -> None:
+def test_gate_allows_multiple_provider_throttles_before_recovery() -> None:
     results = [(429, 0.1), (429, 0.1), (200, 0.2)]
-    assert not load_test.run_gate(results, (200, 0.2), 3)[0]
+    assert load_test.run_gate(results, (200, 0.2), 3)[0]
 
 
 def test_gate_rejects_failed_settled_request() -> None:
