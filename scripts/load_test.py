@@ -302,6 +302,6 @@ def main() -> int:
     return run(args.calls, args.image)
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover - process entrypoint
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     raise SystemExit(main())
