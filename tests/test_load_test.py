@@ -3,7 +3,10 @@ from __future__ import annotations
 import importlib.util
 import sys
 import urllib.error
+import urllib.request
+from email.message import Message
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -135,3 +138,62 @@ def test_run_reports_unready_gateway_and_cleans_up(
         load_test.run(2, "image:tag")
     assert ["docker", "rm", "-f", "gwload-456-gateway"] in commands
     assert ["docker", "network", "rm", "gwload-456"] in commands
+
+
+def test_request_sends_deadline_header_and_returns_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    class Response:
+        status = 201
+
+        def __enter__(self) -> Response:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+    def fake_urlopen(request: object, **_: object) -> Response:
+        captured["request"] = request
+        return Response()
+
+    monkeypatch.setattr(load_test.time, "monotonic", iter((1.0, 1.5)).__next__)
+    monkeypatch.setattr(load_test.urllib.request, "urlopen", fake_urlopen)
+
+    status, duration = load_test.request(
+        "http://gateway", "key", {"model": "test"}, 3.5
+    )
+    request = cast(urllib.request.Request, captured["request"])
+    assert status == 201
+    assert duration == 0.5
+    assert request.full_url == "http://gateway/v1/chat/completions"
+    assert request.get_header("X-petrosa-deadline-ms") == "3500"
+
+
+def test_request_returns_http_error_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(load_test.time, "monotonic", iter((1.0, 1.5)).__next__)
+    monkeypatch.setattr(
+        load_test.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            urllib.error.HTTPError("http://gateway", 429, "throttled", Message(), None)
+        ),
+    )
+
+    assert load_test.request("http://gateway", "key", {"model": "test"}) == (429, 0.5)
+
+
+def test_main_parses_arguments_and_returns_run_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        load_test.sys,
+        "argv",
+        ["load_test.py", "--calls", "9", "--image", "test:image"],
+    )
+    monkeypatch.setattr(
+        load_test, "run", lambda calls, image: calls + (image == "test:image")
+    )
+
+    assert load_test.main() == 10
