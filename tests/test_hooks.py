@@ -807,3 +807,32 @@ def test_record_attempt_hands_a_record_over_and_never_raises():
     assert record["outcome"] == "throttled" and record["attempt_no"] == 1
     hooks.record_attempt(Publisher(fail=True), kwargs, None, 0.0, 1.0)  # no raise
     hooks.record_attempt(None, kwargs, None, 0.0, 1.0)  # records off
+
+
+@pytest.mark.asyncio
+async def test_a_slow_single_model_goes_to_the_fallback_without_throttling_the_account():
+    # gw#3: the router's own config names the fallback; the hooks give the primary half
+    # the budget, and a timeout is not a 429, so the fallback attempt is admitted.
+    chains = hooks.load_fallbacks("config/litellm_config.yaml")
+    assert chains["petrosa-primary"] == ["petrosa-fallback"]
+    gateway, vt, store = policy()
+    gateway.fallbacks = chains
+    vt.now = 100.0
+    data = {"model": "petrosa-primary"}
+    await gateway.on_request(TRADING, {"x-petrosa-deadline-ms": "8000"}, data)
+    assert data["timeout"] == 4.0
+    assert len(store.window) == 1
+
+    vt.now = 104.0  # the primary used its half and timed out
+    assert await gateway.on_failure(TimeoutError()) is False
+    state = await gateway.rates.load()
+    assert state.rpm == COLD_START_RPM and state.cooldown_until == 0.0
+
+    await gateway.on_attempt(
+        {
+            **data["metadata"],
+            "model_group": "petrosa-fallback",
+            "previous_models": _previous("Timeout"),
+        }
+    )
+    assert len(store.window) == 2  # the fallback took its own slot, was not refused
