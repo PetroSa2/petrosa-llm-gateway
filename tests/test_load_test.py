@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import importlib.util
+import sys
+import urllib.error
 from pathlib import Path
 
+import pytest
+
 SPEC = importlib.util.spec_from_file_location(
-    "load_test", Path(__file__).parents[1] / "scripts/load_test.py"
+    "scripts.load_test", Path(__file__).parents[1] / "scripts/load_test.py"
 )
 assert SPEC and SPEC.loader
 load_test = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = load_test
 SPEC.loader.exec_module(load_test)
 
 
@@ -72,3 +77,61 @@ def test_gate_uses_the_slowest_successful_call_for_p95() -> None:
     passed, p95, _ = load_test.run_gate(results, (200, 0.1), 21)
     assert not passed
     assert p95 == 7.1
+
+
+def test_run_executes_replay_and_cleans_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    commands: list[list[str]] = []
+    monkeypatch.setattr(load_test.os, "getpid", lambda: 123)
+    monkeypatch.setattr(load_test.time, "sleep", lambda _: None)
+    monkeypatch.setattr(load_test, "request", lambda *_: (200, 0.1))
+    monkeypatch.setattr(load_test, "run_gate", lambda *_: (True, 0.1, 1))
+
+    class Response:
+        status = 200
+
+        def __enter__(self) -> Response:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+    def fake_run(command: list[str], **_: object) -> object:
+        commands.append(command)
+        return type("Result", (), {"stdout": "", "stderr": ""})()
+
+    monkeypatch.setattr(load_test.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        load_test.subprocess, "check_output", lambda _: b'{"calls": {"x": 2}}'
+    )
+    monkeypatch.setattr(
+        load_test.urllib.request, "urlopen", lambda *_args, **_kwargs: Response()
+    )
+
+    assert load_test.run(3, "image:tag") == 0
+    assert ["docker", "network", "create", "gwload-123"] in commands
+    assert ["docker", "network", "rm", "gwload-123"] in commands
+    assert ["docker", "rm", "-f", "gwload-123-gateway"] in commands
+
+
+def test_run_reports_unready_gateway_and_cleans_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    commands: list[list[str]] = []
+    monkeypatch.setattr(load_test.os, "getpid", lambda: 456)
+    monkeypatch.setattr(load_test.time, "sleep", lambda _: None)
+    monkeypatch.setattr(
+        load_test.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(urllib.error.URLError("down")),
+    )
+
+    def fake_run(command: list[str], **_: object) -> object:
+        commands.append(command)
+        return type("Result", (), {"stdout": "startup failed", "stderr": ""})()
+
+    monkeypatch.setattr(load_test.subprocess, "run", fake_run)
+
+    with pytest.raises(RuntimeError, match="gateway did not become ready"):
+        load_test.run(2, "image:tag")
+    assert ["docker", "rm", "-f", "gwload-456-gateway"] in commands
+    assert ["docker", "network", "rm", "gwload-456"] in commands
