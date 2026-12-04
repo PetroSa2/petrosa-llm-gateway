@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import fakeredis
@@ -91,6 +92,16 @@ def test_build_scheduler_is_local_without_redis(tmp_path):
     assert scheduler.config.rate_per_window == 10
 
 
+@pytest.mark.asyncio
+async def test_build_scheduler_uses_rate_store_for_cooldown(tmp_path):
+    rates = InMemoryRateStore(RateState(cooldown_until=42.0))
+    scheduler = hooks.build_scheduler(
+        {"GATEWAY_SCHEDULING": _config_file(tmp_path)}, rates
+    )
+
+    assert await scheduler.cooldown() == 42.0
+
+
 def test_build_scheduler_shares_state_in_redis_when_configured(tmp_path):
     scheduler = hooks.build_scheduler(
         {
@@ -137,7 +148,11 @@ def policy(rates=None, raw=None):
         return (await rates.load()).rpm
 
     store = InMemoryStore()
-    scheduler = Scheduler(config, store, vt.clock, vt.sleep, learned)
+
+    async def cooldown_until():
+        return (await rates.load()).cooldown_until
+
+    scheduler = Scheduler(config, store, vt.clock, vt.sleep, learned, cooldown_until)
     return hooks.GatewayPolicy(scheduler, rates, vt.clock, FALLBACKS), vt, store
 
 
@@ -166,9 +181,12 @@ async def test_a_request_gets_its_class_deadline_and_a_timeout_that_leaves_room_
 @pytest.mark.asyncio
 async def test_every_later_attempt_takes_its_own_slot():
     gateway, vt, store = policy()
-    data = {"model": "petrosa-primary"}
-    await gateway.on_request(TRADING, None, data)
-    metadata = data["metadata"]
+    metadata = {
+        "model_group": "petrosa-primary",
+        "petrosa_class": "trading",
+        "petrosa_caller": "cio",
+        "previous_models": _previous("Timeout"),
+    }
 
     await gateway.on_attempt(metadata)  # the first attempt: already admitted
     assert len(store.window) == 1
@@ -176,6 +194,35 @@ async def test_every_later_attempt_takes_its_own_slot():
     await gateway.on_attempt({**metadata, "previous_models": _previous("Timeout")})
     assert len(store.window) == 2
     assert store.window[-1].cls == "trading"
+
+
+@pytest.mark.asyncio
+async def test_an_attempt_is_refused_during_provider_cooldown():
+    gateway, vt, store = policy()
+    vt.now = 10.0
+    await gateway.on_failure(RateLimitError({"retry-after": "7"}))
+
+    with pytest.raises(SchedulingRefused) as refused:
+        await gateway.on_attempt({})
+
+    assert refused.value.code == "account_throttled"
+    assert refused.value.detail == "provider account cooling down for 7.0s"
+    assert store.window == []
+
+
+@pytest.mark.asyncio
+async def test_an_attempt_uses_remaining_provider_cooldown_in_refusal():
+    gateway, vt, store = policy()
+    vt.now = 10.0
+    await gateway.on_failure(RateLimitError({"retry-after": "7"}))
+    vt.now = 12.5
+
+    with pytest.raises(SchedulingRefused) as refused:
+        await gateway.on_attempt({})
+
+    assert refused.value.code == "account_throttled"
+    assert refused.value.detail == "provider account cooling down for 4.5s"
+    assert store.window == []
 
 
 @pytest.mark.asyncio
@@ -228,6 +275,105 @@ async def test_a_429_halves_the_rate_and_the_next_request_is_refused_at_once(cap
     vt.now = 17.0
     await gateway.on_request(TRADING, None, {"model": "petrosa-primary"})
     assert len(store.window) == 1
+
+
+@pytest.mark.asyncio
+async def test_on_request_checks_shared_cooldown_before_admission():
+    gateway, vt, store = policy()
+    vt.now = 10.0
+    await gateway.on_failure(RateLimitError({"retry-after": "7"}))
+
+    with pytest.raises(SchedulingRefused) as refused:
+        await gateway.on_request(TRADING, None, {"model": "petrosa-primary"})
+
+    assert refused.value.code == "account_throttled"
+    assert store.queue == {}
+    assert store.window == []
+
+
+@pytest.mark.asyncio
+async def test_on_request_admits_when_cooldown_has_expired():
+    gateway, vt, store = policy()
+    vt.now = 10.0
+    await gateway.on_failure(RateLimitError({"retry-after": "7"}))
+    vt.now = 17.0
+
+    await gateway.on_request(TRADING, None, {"model": "petrosa-primary"})
+
+    assert len(store.window) == 1
+
+
+@pytest.mark.asyncio
+async def test_on_request_uses_remaining_cooldown_in_refusal():
+    gateway, vt, store = policy()
+    vt.now = 10.0
+    await gateway.on_failure(RateLimitError({"retry-after": "7"}))
+    vt.now = 12.5
+
+    with pytest.raises(SchedulingRefused) as refused:
+        await gateway.on_request(TRADING, None, {"model": "petrosa-primary"})
+
+    assert refused.value.code == "account_throttled"
+    assert refused.value.detail == "provider account cooling down for 4.5s"
+    assert store.queue == {}
+
+
+@pytest.mark.asyncio
+async def test_a_queued_fallback_is_refused_when_a_429_starts_cooldown():
+    gateway, vt, store = policy()
+    data = {"model": "petrosa-primary"}
+    await gateway.on_request(TRADING, None, data)
+    metadata = data["metadata"]
+    vt.now = 10.0
+    await gateway.on_failure(RateLimitError({"retry-after": "7"}))
+
+    with pytest.raises(SchedulingRefused) as refused:
+        await gateway.on_attempt({**metadata, "previous_models": _previous("Timeout")})
+
+    assert refused.value.code == "account_throttled"
+    assert len(store.window) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_queued_first_request_is_refused_when_a_429_starts_cooldown():
+    gateway, vt, store = policy()
+    fill_window(store, "trading", 10, at=-40.0)
+    waiting = asyncio.create_task(
+        gateway.on_request(TRADING, None, {"model": "petrosa-primary"})
+    )
+    await vt.settle()
+    vt.now = 1.0
+    await gateway.on_failure(RateLimitError({"retry-after": "20"}))
+    await vt.run_until(waiting.done, limit_s=10.0)
+
+    with pytest.raises(SchedulingRefused) as refused:
+        await asyncio.wait_for(waiting, timeout=5.0)
+    assert refused.value.code == "account_throttled"
+    assert len(store.window) == 10
+
+
+@pytest.mark.asyncio
+async def test_a_queued_fallback_is_refused_without_spending_a_slot_when_429_arrives():
+    gateway, vt, store = policy()
+    fill_window(store, "trading", 10, at=-40.0)
+    metadata = {
+        "model_group": "petrosa-primary",
+        "petrosa_class": "trading",
+        "petrosa_caller": "cio",
+        "previous_models": _previous("Timeout"),
+    }
+    waiting = asyncio.create_task(
+        gateway.on_attempt({**metadata, "previous_models": _previous("Timeout")})
+    )
+    await vt.settle()
+    assert store.queue
+    await gateway.on_failure(RateLimitError({"retry-after": "20"}))
+    await vt.run_until(waiting.done, limit_s=5.0)
+
+    with pytest.raises(SchedulingRefused) as refused:
+        await asyncio.wait_for(waiting, timeout=5.0)
+    assert refused.value.code == "account_throttled"
+    assert len(store.window) == 10
 
 
 @pytest.mark.asyncio

@@ -271,6 +271,12 @@ class GatewayPolicy:
         caller = self._caller(metadata.get(CALLER_KEY))
         label = self._alias(alias or metadata.get("model_group"))
         try:
+            state = await self.rates.load()
+            if throttled(state, self.clock()):
+                raise SchedulingRefused(
+                    "account_throttled",
+                    f"provider account cooling down for {state.cooldown_until - self.clock():.1f}s",
+                )
             decision = decide(metadata)
             if decision is Attempt.REFUSE_THROTTLED:
                 raise SchedulingRefused(
@@ -357,9 +363,18 @@ def build_scheduler(
         assert rates is not None
         return (await rates.load()).rpm
 
+    async def cooldown_until() -> float:
+        assert rates is not None
+        return (await rates.load()).cooldown_until
+
     # Wall-clock time: replicas compare queue and window times through Redis.
     return Scheduler(
-        config, store, time.time, asyncio.sleep, learned_rpm if rates else None
+        config,
+        store,
+        time.time,
+        asyncio.sleep,
+        learned_rpm if rates else None,
+        cooldown_until if rates else None,
     )
 
 
