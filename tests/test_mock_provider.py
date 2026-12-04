@@ -93,3 +93,18 @@ def test_seen_counts_provider_calls_per_model(server):
         server.url.removesuffix("/v1") + "/_seen", timeout=5
     ) as response:
         assert json.load(response) == {"calls": {PRIMARY: 2, FALLBACK: 1}}
+
+
+def test_a_ceiling_answers_429_over_the_limit_and_reset_clears_it(server):
+    _post(
+        server,
+        "/_control",
+        {"ceiling": {"limit": 2, "window_s": 60, "retry_after": 3}},
+    )
+
+    answers = [_chat(server, PRIMARY) for _ in range(3)]
+
+    assert [a[0] for a in answers] == [200, 200, 429]
+    assert answers[2][1]["retry-after"] == "3"
+    _post(server, "/_control", {"reset": True})
+    assert _chat(server, PRIMARY)[0] == 200

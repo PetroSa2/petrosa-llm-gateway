@@ -51,7 +51,7 @@ smoke: ## Build the image and check it against the mock provider
 
 load-test: validate-python ## Replay CIO and Holmes burst through LiteLLM, Redis and the mock provider
 	docker build -q -t $(IMAGE_NAME):load-test .
-	$(PYTHON) scripts/load_test.py --calls 18 --image $(IMAGE_NAME):load-test
+	$(PYTHON) scripts/load_test.py --duration 36 --image $(IMAGE_NAME):load-test
 
 pipeline: validate-python ## Run the complete CI pipeline locally
 	$(MAKE) clean
