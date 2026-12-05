@@ -34,9 +34,20 @@ Both throttle answers mean the same thing: **the account is throttled**. Go to y
 | Port | Serves |
 |---|---|
 | 4000 | the proxy; probes `GET /health/liveliness` and `GET /health/readiness` need no key |
-| 9090 (`GATEWAY_METRICS_PORT`) | `/metrics`: learned rate, cool-down, queue depth, wait, attempts and provider 429s |
+| 9090 (`GATEWAY_METRICS_PORT`) | `/metrics`: learned rate, cool-down, queue depth, wait, attempts, provider 429s and tokens used (`llm_gateway_tokens_total{kind}`) |
 
 Set `REDIS_URL` (and optionally `GATEWAY_REDIS_PREFIX`) so the replicas share the queue and the learned rate. Without it, each replica keeps its own.
+
+## Is the tpm binding?
+
+Tokens are counted, not yet enforced. Throttles while the admitted rate is under the learned rpm point at tokens:
+
+```
+increase(llm_gateway_provider_throttles_total[10m]) > 0
+  and rate(llm_gateway_attempts_total{outcome="started"}[1m]) * 60 < llm_gateway_rate_rpm
+```
+
+Then compare `increase(llm_gateway_tokens_total[1m])` with `llm_gateway_rate_tpm`.
 
 ## Credentials
 

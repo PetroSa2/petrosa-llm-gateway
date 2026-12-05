@@ -836,3 +836,92 @@ async def test_a_slow_single_model_goes_to_the_fallback_without_throttling_the_a
         }
     )
     assert len(store.window) == 2  # the fallback took its own slot, was not refused
+
+
+class _Usage:
+    def __init__(self, prompt, completion):
+        self.prompt_tokens, self.completion_tokens = prompt, completion
+
+
+def _success(caller, alias, usage):
+    kwargs = {
+        "model_group": alias,
+        "metadata": {"petrosa_caller": caller, "petrosa_class": "trading"},
+    }
+    return kwargs, {"usage": usage}
+
+
+def test_tokens_counted_by_kind_for_the_right_labels():
+    gateway, _, _, value = measured_policy()
+    gateway.count_tokens(*_success("cio", "petrosa-primary", _Usage(100, 50)))
+
+    labels = {"caller": "cio", "class": "trading", "alias": "petrosa-primary"}
+    assert value("llm_gateway_tokens_total", {**labels, "kind": "prompt"}) == 100
+    assert value("llm_gateway_tokens_total", {**labels, "kind": "completion"}) == 50
+
+
+def test_response_without_usage_counts_nothing_and_does_not_raise():
+    gateway, _, _, value = measured_policy()
+    gateway.count_tokens(*_success("cio", "petrosa-primary", None))
+    gateway.count_tokens({"metadata": {}}, None)
+    gateway.count_tokens(None, {"usage": {"prompt_tokens": "x"}})
+
+    labels = {"caller": "cio", "class": "trading", "alias": "petrosa-primary"}
+    assert value("llm_gateway_tokens_total", {**labels, "kind": "prompt"}) is None
+
+
+def test_unknown_caller_alias_and_class_use_the_fallback_labels():
+    gateway, _, _, value = measured_policy()
+    kwargs, response = _success("intruder", "mystery", {"prompt_tokens": 7})
+    kwargs["metadata"]["petrosa_class"] = "made-up"
+    gateway.count_tokens(kwargs, response)
+
+    labels = {"caller": "gateway", "class": hooks.DEFAULT_CLASS, "alias": "other"}
+    assert value("llm_gateway_tokens_total", {**labels, "kind": "prompt"}) == 7
+
+
+def test_count_tokens_without_metrics_is_a_no_op():
+    gateway, _, _ = policy()
+    assert gateway.count_tokens(*_success("cio", "petrosa-primary", {})) is None
+
+
+@pytest.mark.asyncio
+async def test_success_event_survives_a_token_count_failure(monkeypatch):
+    hook = object.__new__(hooks.SchedulingHook)
+    hook._policy = policy()[0]
+    hook._metrics = None
+    hook._records = None
+    calls = []
+    monkeypatch.setattr(hooks, "record_attempt", lambda *args: calls.append(args))
+
+    def boom(*args):
+        raise RuntimeError("x")
+
+    hook.policy.count_tokens = boom
+    await hook.async_log_success_event({"metadata": {}}, None, 1.0, 2.0)
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_success_hook_counts_tokens_and_failure_hook_counts_none(monkeypatch):
+    gateway, _, _, value = measured_policy()
+    hook = object.__new__(hooks.SchedulingHook)
+    hook._policy = gateway
+    hook._metrics = None
+    hook._records = None
+    monkeypatch.setattr(hooks, "record_attempt", lambda *args: None)
+    labels = {"caller": "cio", "class": "trading", "alias": "petrosa-primary"}
+    prompt = {**labels, "kind": "prompt"}
+    completion = {**labels, "kind": "completion"}
+
+    kwargs, response = _success("cio", "petrosa-primary", _Usage(100, 50))
+    await hook.async_log_success_event(kwargs, response, 1.0, 2.0)
+    assert value("llm_gateway_tokens_total", prompt) == 100
+    assert value("llm_gateway_tokens_total", completion) == 50
+
+    kwargs, response = _success("cio", "petrosa-primary", None)
+    await hook.async_log_success_event(kwargs, response, 1.0, 2.0)
+    kwargs["exception"] = TimeoutError()
+    await hook.async_log_failure_event(kwargs, {"usage": _Usage(9, 9)}, 1.0, 2.0)
+    assert value("llm_gateway_tokens_total", prompt) == 100
+    assert value("llm_gateway_tokens_total", completion) == 50

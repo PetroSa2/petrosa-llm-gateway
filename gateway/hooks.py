@@ -52,8 +52,10 @@ from gateway.call_records import (
     QUEUE_WAIT_KEY,
     REQUEST_ID_KEY,
     RecordPublisher,
+    _usage,
     build_publisher,
     build_record,
+    request_metadata,
 )
 from gateway.metrics import GatewayMetrics
 from gateway.scheduler import (
@@ -319,6 +321,22 @@ class GatewayPolicy:
             await self._observe(now)
         return True
 
+    def count_tokens(self, kwargs: Mapping[str, Any] | None, response_obj: Any) -> None:
+        """Count the provider's reported token use; a response without usage counts nothing."""
+        if self.metrics is None:
+            return
+        metadata = request_metadata(kwargs)
+        cls = metadata.get(CLASS_KEY)
+        if not isinstance(cls, str) or cls not in self.scheduler.config.classes:
+            cls = DEFAULT_CLASS
+        caller = self._caller(metadata.get(CALLER_KEY))
+        alias = self._alias(alias_of(kwargs))
+        for kind, count in zip(
+            ("prompt", "completion"), _usage(response_obj), strict=False
+        ):
+            if count:
+                self.metrics.tokens_used(caller, cls, alias, kind, count)
+
     async def on_success(self) -> None:
         """A clean call: one rpm back per clean minute, while the rate is the binding limit.
 
@@ -534,6 +552,10 @@ class SchedulingHook(CustomLogger):
 
     async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):
         await self.policy.on_success()
+        try:
+            self.policy.count_tokens(kwargs, response_obj)
+        except Exception:  # noqa: BLE001 - counting must never touch the call
+            logger.exception("token count dropped")
         record_attempt(self._records, kwargs, response_obj, start_time, end_time)
 
 

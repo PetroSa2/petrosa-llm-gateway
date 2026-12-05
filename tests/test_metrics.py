@@ -65,7 +65,7 @@ def test_rate_queue_wait_attempts_and_throttles(registry):
 
 def test_labels_are_only_caller_class_alias_and_outcome(registry):
     gm.GatewayMetrics(registry)
-    allowed = {"caller", "class", "alias", "outcome", "le"}
+    allowed = {"caller", "class", "alias", "outcome", "kind", "le"}
 
     for family in registry.collect():
         for sample in family.samples:
