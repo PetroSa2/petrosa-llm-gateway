@@ -900,3 +900,28 @@ async def test_success_event_survives_a_token_count_failure(monkeypatch):
     hook.policy.count_tokens = boom
     await hook.async_log_success_event({"metadata": {}}, None, 1.0, 2.0)
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_success_hook_counts_tokens_and_failure_hook_counts_none(monkeypatch):
+    gateway, _, _, value = measured_policy()
+    hook = object.__new__(hooks.SchedulingHook)
+    hook._policy = gateway
+    hook._metrics = None
+    hook._records = None
+    monkeypatch.setattr(hooks, "record_attempt", lambda *args: None)
+    labels = {"caller": "cio", "class": "trading", "alias": "petrosa-primary"}
+    prompt = {**labels, "kind": "prompt"}
+    completion = {**labels, "kind": "completion"}
+
+    kwargs, response = _success("cio", "petrosa-primary", _Usage(100, 50))
+    await hook.async_log_success_event(kwargs, response, 1.0, 2.0)
+    assert value("llm_gateway_tokens_total", prompt) == 100
+    assert value("llm_gateway_tokens_total", completion) == 50
+
+    kwargs, response = _success("cio", "petrosa-primary", None)
+    await hook.async_log_success_event(kwargs, response, 1.0, 2.0)
+    kwargs["exception"] = TimeoutError()
+    await hook.async_log_failure_event(kwargs, {"usage": _Usage(9, 9)}, 1.0, 2.0)
+    assert value("llm_gateway_tokens_total", prompt) == 100
+    assert value("llm_gateway_tokens_total", completion) == 50
