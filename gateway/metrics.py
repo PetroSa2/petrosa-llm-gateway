@@ -1,6 +1,6 @@
 """Gateway metrics (petrosa-llm-gateway#3), served on their own port for the cluster scrape.
 
-Labels are only ``caller``, ``class``, ``alias`` (the Petrosa model alias) and ``outcome``:
+Labels are only ``caller``, ``class``, ``alias`` (the Petrosa model alias), ``outcome`` and ``kind`` (prompt or completion):
 never a key, a prompt, a ticket id or anything else unbounded.
 
 The port is separate from the proxy so the proxy's caller-key route checks stay as they
@@ -69,6 +69,12 @@ class GatewayMetrics:
             ["caller", "class", "alias", "outcome"],
             registry=registry,
         )
+        self.tokens = Counter(
+            "llm_gateway_tokens_total",
+            "Provider tokens used by successful calls, by kind (prompt or completion).",
+            ["caller", "class", "alias", "kind"],
+            registry=registry,
+        )
         self.provider_throttles = Counter(
             "llm_gateway_provider_throttles_total",
             "Provider 429 responses (account throttled).",
@@ -93,6 +99,11 @@ class GatewayMetrics:
 
     def attempt(self, caller: str, cls: str, alias: str, outcome: str) -> None:
         self.attempts.labels(caller, cls, alias, outcome).inc()
+
+    def tokens_used(
+        self, caller: str, cls: str, alias: str, kind: str, count: int
+    ) -> None:
+        self.tokens.labels(caller, cls, alias, kind).inc(count)
 
     def throttled(self, alias: str) -> None:
         self.provider_throttles.labels(alias).inc()
