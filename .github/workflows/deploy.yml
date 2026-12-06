@@ -77,8 +77,12 @@ jobs:
     name: Build & Push
     needs: create-release
     runs-on: ubuntu-latest
+    # A release is never cancelled: a cancelled job would leave a release tag
+    # with no image. The group is keyed per version tag, so only re-runs of the
+    # same release are serialized (the race is two jobs promoting one tag) and
+    # other releases are untouched.
     concurrency:
-      group: llm-gateway-image-promotion-${{ github.ref }}
+      group: llm-gateway-image-${{ needs.create-release.outputs.version }}
       cancel-in-progress: false
     permissions:
       contents: read
@@ -127,13 +131,6 @@ jobs:
           target-tag: ${{ needs.create-release.outputs.version }}
           registry-username: ${{ secrets.DOCKERHUB_USERNAME }}
           registry-token: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Update latest Docker image tag
-        env:
-          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/petrosa-llm-gateway
-          VERSION: ${{ needs.create-release.outputs.version }}
-        run: |
-          docker buildx imagetools create --prefer-index=false --tag "$IMAGE:latest" "$IMAGE:$VERSION"
 
   gitops-update:
     name: GitOps Update
