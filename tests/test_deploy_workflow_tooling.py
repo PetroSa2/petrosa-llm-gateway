@@ -83,6 +83,45 @@ def test_release_build_and_gitops_wait_on_the_image_filter() -> None:
     }
 
 
+def test_image_upload_uses_unique_candidate_guarded_release_and_latest_alias() -> None:
+    build = _deploy()["jobs"]["build-and-push"]
+    steps = build["steps"]
+    build_step = next(
+        s for s in steps if s.get("name") == "Build and Push Docker Image"
+    )
+    guard_step = next(
+        s for s in steps if s.get("name") == "Guard and promote release image tag"
+    )
+    latest_step = next(
+        s for s in steps if s.get("name") == "Update latest Docker image tag"
+    )
+
+    assert (
+        build["concurrency"]["group"] == "llm-gateway-image-promotion-${{ github.ref }}"
+    )
+    assert build["concurrency"]["cancel-in-progress"] is False
+    assert build_step["with"]["push"] is True
+    assert build_step["with"]["tags"] == (
+        "${{ secrets.DOCKERHUB_USERNAME }}/petrosa-llm-gateway:"
+        "candidate-${{ github.run_id }}-${{ github.run_attempt }}"
+    )
+    assert guard_step["uses"] == (
+        "PetroSa2/petrosa-shared-workflows/.github/actions/guard-image-tag@"
+        "68fa42367544558a8b776e03487309a3858f43f2"
+    )
+    assert (
+        guard_step["with"]["candidate-tag"]
+        == "candidate-${{ github.run_id }}-${{ github.run_attempt }}"
+    )
+    assert (
+        guard_step["with"]["target-tag"]
+        == "${{ needs.create-release.outputs.version }}"
+    )
+    assert steps.index(build_step) < steps.index(guard_step) < steps.index(latest_step)
+    assert '"$IMAGE:latest" "$IMAGE:$VERSION"' in latest_step["run"]
+    assert "create-release" in _deploy()["jobs"]["gitops-update"]["needs"]
+
+
 def test_changed_file_table() -> None:
     patterns = _image_filter()
     deploys = [
