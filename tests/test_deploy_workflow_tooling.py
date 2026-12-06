@@ -83,6 +83,78 @@ def test_release_build_and_gitops_wait_on_the_image_filter() -> None:
     }
 
 
+def test_image_upload_uses_unique_candidate_and_guarded_release() -> None:
+    build = _deploy()["jobs"]["build-and-push"]
+    steps = build["steps"]
+    build_step = next(
+        s for s in steps if s.get("name") == "Build and Push Docker Image"
+    )
+    guard_step = next(
+        s for s in steps if s.get("name") == "Guard and promote release image tag"
+    )
+    version = "${{ needs.create-release.outputs.version }}"
+
+    assert build["concurrency"]["group"] == f"llm-gateway-image-{version}"
+    assert build["concurrency"]["cancel-in-progress"] is False
+    assert build["permissions"] == {"contents": "read"}
+    assert guard_step["with"]["image"] == (
+        "${{ secrets.DOCKERHUB_USERNAME }}/petrosa-llm-gateway"
+    )
+    assert (
+        guard_step["with"]["registry-username"] == "${{ secrets.DOCKERHUB_USERNAME }}"
+    )
+    assert guard_step["with"]["registry-token"] == "${{ secrets.DOCKERHUB_TOKEN }}"
+    # the guard runs by default (only after earlier steps succeed) and cannot be skipped over
+    assert "if" not in guard_step
+    assert "continue-on-error" not in guard_step
+    assert build_step["with"]["push"] is True
+    assert build_step["with"]["tags"] == (
+        "${{ secrets.DOCKERHUB_USERNAME }}/petrosa-llm-gateway:"
+        "candidate-${{ github.run_id }}-${{ github.run_attempt }}"
+    )
+    assert guard_step["uses"] == (
+        "PetroSa2/petrosa-shared-workflows/.github/actions/guard-image-tag@"
+        "68fa42367544558a8b776e03487309a3858f43f2"
+    )
+    assert (
+        guard_step["with"]["candidate-tag"]
+        == "candidate-${{ github.run_id }}-${{ github.run_attempt }}"
+    )
+    assert (
+        guard_step["with"]["target-tag"]
+        == "${{ needs.create-release.outputs.version }}"
+    )
+    assert steps.index(build_step) < steps.index(guard_step)
+    assert "create-release" in _deploy()["jobs"]["gitops-update"]["needs"]
+
+
+def test_no_step_can_promote_after_a_failed_guard() -> None:
+    build = _deploy()["jobs"]["build-and-push"]
+    steps = build["steps"]
+    guard = next(
+        i for i, s in enumerate(steps) if "guard-image-tag" in s.get("uses", "")
+    )
+    # steps after the guard: none may run on failure or push any tag (no `latest`)
+    for step in steps[guard + 1 :]:
+        cond = str(step.get("if", ""))
+        assert not re.search(r"always\(\)|failure\(\)|cancelled\(\)", cond), step
+        assert "continue-on-error" not in step, step
+    assert steps[guard + 1 :] == []
+    # nothing before the guard may publish the version tag or latest
+    for step in steps[:guard]:
+        assert "latest" not in str(step.get("with", {}).get("tags", "")), step
+        assert "imagetools" not in str(step.get("run", "")), step
+    assert "latest" not in WORKFLOW.read_text(encoding="utf-8").replace(
+        "ubuntu-latest", ""
+    )
+    # the job must not skip past a failed guard to the GitOps pin
+    assert _deploy()["jobs"]["gitops-update"]["needs"] == [
+        "build-and-push",
+        "create-release",
+    ]
+    assert "if" in _deploy()["jobs"]["gitops-update"]
+
+
 def test_changed_file_table() -> None:
     patterns = _image_filter()
     deploys = [

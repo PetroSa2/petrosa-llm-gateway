@@ -77,6 +77,13 @@ jobs:
     name: Build & Push
     needs: create-release
     runs-on: ubuntu-latest
+    # A release is never cancelled: a cancelled job would leave a release tag
+    # with no image. The group is keyed per version tag, so only re-runs of the
+    # same release are serialized (the race is two jobs promoting one tag) and
+    # other releases are untouched.
+    concurrency:
+      group: llm-gateway-image-${{ needs.create-release.outputs.version }}
+      cancel-in-progress: false
     permissions:
       contents: read
     outputs:
@@ -111,10 +118,19 @@ jobs:
           context: .
           platforms: linux/amd64
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          tags: ${{ secrets.DOCKERHUB_USERNAME }}/petrosa-llm-gateway:candidate-${{ github.run_id }}-${{ github.run_attempt }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Guard and promote release image tag
+        uses: PetroSa2/petrosa-shared-workflows/.github/actions/guard-image-tag@68fa42367544558a8b776e03487309a3858f43f2
+        with:
+          image: ${{ secrets.DOCKERHUB_USERNAME }}/petrosa-llm-gateway
+          candidate-tag: candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          target-tag: ${{ needs.create-release.outputs.version }}
+          registry-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          registry-token: ${{ secrets.DOCKERHUB_TOKEN }}
 
   gitops-update:
     name: GitOps Update
