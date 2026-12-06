@@ -13,8 +13,37 @@ permissions:
   contents: read
 
 jobs:
+  detect-changes:
+    name: Detect Changes
+    runs-on: petrosa-org-runners
+    outputs:
+      image: ${{ steps.filter.outputs.image }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Path filter
+        id: filter
+        uses: dorny/paths-filter@v4
+        with:
+          # image is true when any changed file is outside the non-image paths.
+          # Keep the four negated patterns equal to NON_IMAGE_PATHS in
+          # tests/test_deploy_workflow_tooling.py.
+          predicate-quantifier: every
+          filters: |
+            image:
+              - '**'
+              - '!**/*.md'
+              - '!docs/**'
+              - '!tests/**'
+              - '!.github/**'
+
   create-release:
     name: Create Release
+    needs: detect-changes
+    if: needs.detect-changes.outputs.image == 'true'
     runs-on: petrosa-org-runners
     permissions:
       contents: write
