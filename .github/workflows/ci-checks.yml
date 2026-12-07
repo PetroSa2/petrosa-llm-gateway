@@ -16,7 +16,7 @@ jobs:
   pipeline:
     name: CI Pipeline
     # yamllint disable-line rule:line-length
-    uses: PetroSa2/petrosa-shared-workflows/.github/workflows/ci-pipeline.yml@7a2c990db8bf18394ca8f104694092c16f86349a
+    uses: PetroSa2/petrosa-shared-workflows/.github/workflows/ci-pipeline.yml@de43700605ba6e06f28d0f1180d697b4e54f36e6
     with:
       service-name: 'llm-gateway'
       image-name: 'yurisa2/petrosa-llm-gateway'
@@ -26,6 +26,7 @@ jobs:
       # exercises it without pushing.
       skip-docker-build: true
       coverage-threshold: '40'
+      mypy-ratchet: true
     secrets: inherit
 
   image-smoke:
