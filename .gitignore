@@ -16,3 +16,5 @@ trivy-results.sarif
 # Agent code-navigation config, written by the umbrella's scripts/sync-tooling.py
 .serena/
 .serena/cache/
+coverage.json
+*.log
