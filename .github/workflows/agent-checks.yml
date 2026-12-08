@@ -20,13 +20,13 @@ jobs:
   instructions:
     name: Agent instructions
     # yamllint disable-line rule:line-length
-    uses: PetroSa2/petrosa-shared-workflows/.github/workflows/agent-instructions.yml@d6bc307c31ce89b0b295b99e75b9b78755221eff
+    uses: PetroSa2/petrosa-shared-workflows/.github/workflows/agent-instructions.yml@9ceb293b5c72b83ac43193a247c547aab535faa3
     with:
       shared-ref: d6bc307c31ce89b0b295b99e75b9b78755221eff
 
   wording:
     name: External wording
     # yamllint disable-line rule:line-length
-    uses: PetroSa2/petrosa-shared-workflows/.github/workflows/external-wording.yml@d6bc307c31ce89b0b295b99e75b9b78755221eff
+    uses: PetroSa2/petrosa-shared-workflows/.github/workflows/external-wording.yml@9ceb293b5c72b83ac43193a247c547aab535faa3
     with:
       shared-ref: d6bc307c31ce89b0b295b99e75b9b78755221eff
