@@ -21,7 +21,7 @@ jobs:
   pipeline:
     name: CI Pipeline
     # yamllint disable-line rule:line-length
-    uses: PetroSa2/petrosa-shared-workflows/.github/workflows/ci-pipeline.yml@de43700605ba6e06f28d0f1180d697b4e54f36e6
+    uses: PetroSa2/petrosa-shared-workflows/.github/workflows/ci-pipeline.yml@9ceb293b5c72b83ac43193a247c547aab535faa3
     with:
       service-name: 'llm-gateway'
       image-name: 'yurisa2/petrosa-llm-gateway'

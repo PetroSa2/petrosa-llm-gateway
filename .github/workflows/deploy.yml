@@ -124,7 +124,7 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Guard and promote release image tag
-        uses: PetroSa2/petrosa-shared-workflows/.github/actions/guard-image-tag@68fa42367544558a8b776e03487309a3858f43f2
+        uses: PetroSa2/petrosa-shared-workflows/.github/actions/guard-image-tag@9ceb293b5c72b83ac43193a247c547aab535faa3
         with:
           image: ${{ secrets.DOCKERHUB_USERNAME }}/petrosa-llm-gateway
           candidate-tag: candidate-${{ github.run_id }}-${{ github.run_attempt }}
