@@ -114,7 +114,7 @@ def test_image_upload_uses_unique_candidate_and_guarded_release() -> None:
     )
     assert guard_step["uses"] == (
         "PetroSa2/petrosa-shared-workflows/.github/actions/guard-image-tag@"
-        "68fa42367544558a8b776e03487309a3858f43f2"
+        "9ceb293b5c72b83ac43193a247c547aab535faa3"
     )
     assert (
         guard_step["with"]["candidate-tag"]
