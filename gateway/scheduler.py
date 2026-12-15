@@ -13,6 +13,7 @@ Time is injected (``clock`` and ``sleep``): no wall-clock waits in tests.
 from __future__ import annotations
 
 import itertools
+import math
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -163,13 +164,32 @@ def estimated_start(
     window: list[Started],
     now: float,
 ) -> float:
-    """A start-time estimate for deadline admission: the tickets ahead at the average spacing."""
+    """A start-time estimate for deadline admission, from the real slot times in the window.
+
+    Only tickets ahead whose class may start now count. A slot is free now, or frees when
+    an old start leaves the window; a class held back by its own cap keeps the spacing.
+    """
+    live = [s for s in window if s.at > now - config.window_s]
+    recent = sorted(s.at for s in live)
+    others = sum(1 for s in live if s.cls != config.reserved_class)
+    others_ok = others < config.rate_per_window * (1.0 - config.reserved_share)
+
+    def counts(cls: str) -> bool:
+        return cls == config.reserved_class or others_ok
+
     ahead = sum(
-        1 for t in queue if (t.key, t.ticket_id) < (ticket.key, ticket.ticket_id)
+        1
+        for t in queue
+        if counts(t.cls) and (t.key, t.ticket_id) < (ticket.key, ticket.ticket_id)
     )
-    if ahead == 0 and capacity(config, window, now).get(ticket.cls, False):
-        return now
     spacing = config.window_s / config.rate_per_window
+    if not counts(ticket.cls):
+        return now + (ahead + 1) * spacing
+    slot = len(recent) + ahead - math.ceil(config.rate_per_window)
+    if slot < 0:
+        return now
+    if slot < len(recent):
+        return recent[slot] + config.window_s
     return now + (ahead + 1) * spacing
 
 

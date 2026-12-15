@@ -96,13 +96,24 @@ HEADER_7S = {"x-petrosa-deadline-ms": str(int(CIO_CALL_BUDGET_S * 1000))}
 
 
 @pytest.mark.asyncio
-async def test_a_7s_header_on_an_empty_queue_waits_and_expires_at_7s_not_at_once():
-    """Production numbers: one start every 60/10 = 6 s on average, and 6 s < 7 s, so a CIO
-    request facing a full window but an empty queue is ADMITTED to the queue; when no slot
-    frees in time it is dropped at its own deadline (queue_expired), not refused at once."""
+async def test_a_7s_header_on_a_full_window_waits_for_the_real_slot_time():
+    """The estimate reads the window: the oldest start leaves at t=5, inside the 7 s
+    budget, so the request is admitted and starts when that slot frees."""
+    policy, vt, store = shipped_policy()
+    store.window.extend(Started(f"pre-{i}", "trading", -55.0) for i in range(10))
+    at, out = await _outcome(policy, vt, TRADING, HEADER_7S)
+    assert out == "started" and 5.0 <= at <= 7.0
+
+
+@pytest.mark.asyncio
+async def test_a_7s_header_is_refused_at_once_when_no_slot_frees_in_time():
+    """The oldest start leaves at t=15, past the 7 s budget: refused at once."""
     policy, vt, store = shipped_policy()
     store.window.extend(Started(f"pre-{i}", "trading", -45.0) for i in range(10))
-    assert await _outcome(policy, vt, TRADING, HEADER_7S) == (7.0, "queue_expired")
+    assert await _outcome(policy, vt, TRADING, HEADER_7S) == (
+        0.0,
+        "deadline_unmeetable",
+    )
 
 
 @pytest.mark.asyncio

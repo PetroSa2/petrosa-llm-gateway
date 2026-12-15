@@ -17,6 +17,7 @@ from gateway.scheduler import (
     Started,
     Ticket,
     capacity,
+    estimated_start,
     may_start,
     queue_key,
 )
@@ -273,16 +274,18 @@ async def test_a_deadline_that_passes_in_the_queue_expires():
         {**RAW, "classes": long_ages, "rate_per_window": 1, "window_s": 1000}
     )
     fill_window(scheduler.store, "trading", 1, at=500.0)  # the window frees at t=1500
-    # Admission estimates one spacing (1000 s) ahead, inside the 1200 s budget; the
-    # window then stays full past the deadline, so the ticket expires on its deadline.
-    waiter = asyncio.create_task(scheduler.admit("trading", budget_s=1200.0))
+    # Admission sees the slot free at t=1500, inside the 1500 s budget; another start
+    # then takes the window until t=2000, so the ticket expires on its deadline.
+    waiter = asyncio.create_task(scheduler.admit("trading", budget_s=1500.0))
+    await vt.settle()
+    scheduler.store.window.append(Started("late", "trading", 1000.0))
     await vt.run_until(waiter.done, limit_s=5000.0)
 
     with pytest.raises(SchedulingRefused) as refused:
         await waiter
     assert refused.value.code == "queue_expired"
     assert "deadline" in refused.value.detail
-    assert 1200.0 <= vt.now < 1500.0
+    assert 1500.0 <= vt.now < 1501.0
 
 
 @pytest.mark.asyncio
@@ -334,3 +337,74 @@ async def test_a_slower_learned_rate_makes_a_deadline_unmeetable():
         await scheduler.admit("trading", budget_s=30.0)
 
     assert refused.value.code == "deadline_unmeetable"
+
+
+def _ticket(config, cls="trading", at=0.0, tid="me"):
+    return Ticket(tid, cls, at, None, queue_key(config, cls, at))
+
+
+def _queued(config, n, cls="trading"):
+    return [_ticket(config, cls, -1.0, f"q{i}") for i in range(n)]
+
+
+def test_estimate_ignores_queued_tickets_when_the_window_has_room():
+    config, _, _ = make()
+    queue = _queued(config, 2)
+
+    est = estimated_start(config, _ticket(config), queue, [], 100.0)
+
+    assert est == 100.0  # not 100 + 3 * 6 s
+
+
+def test_estimate_uses_when_the_oldest_start_leaves_a_full_window():
+    config, _, _ = make()
+    window = [Started(f"w{i}", "trading", 41.0) for i in range(10)]
+
+    est = estimated_start(config, _ticket(config), [], window, 100.0)
+
+    assert est == pytest.approx(101.0)  # the oldest start leaves in 1 s, not 6 s
+
+
+def test_estimate_counts_the_tickets_ahead_against_the_slot_times():
+    config, _, _ = make()
+    window = [Started(f"w{i}", "trading", 41.0 + i) for i in range(10)]
+
+    est = estimated_start(config, _ticket(config), _queued(config, 2), window, 100.0)
+
+    assert est == pytest.approx(103.0)  # the third slot to free, at 43 + 60
+
+
+def test_a_blocked_class_ahead_does_not_delay_the_reserved_class():
+    config, _, _ = make()
+    others = [Started(f"w{i}", "ops", 99.0) for i in range(7)]  # others at their cap
+    queue = _queued(config, 5, "batch")
+
+    est = estimated_start(config, _ticket(config), queue, others, 100.0)
+
+    assert est == 100.0
+
+
+def test_a_capped_class_keeps_the_spacing_estimate():
+    config, _, _ = make()
+    others = [Started(f"w{i}", "ops", 99.0) for i in range(7)]
+
+    est = estimated_start(config, _ticket(config, "ops"), [], others, 100.0)
+
+    assert est == pytest.approx(106.0)
+
+
+@pytest.mark.asyncio
+async def test_a_trading_call_with_a_seven_second_budget_is_admitted_at_a_slow_rate():
+    config, vt, _ = make()
+    store = InMemoryStore()
+    store.window.append(Started("old", "trading", -53.0))
+
+    async def rate() -> float:
+        return 1.0
+
+    vt.now = 0.0
+    scheduler = Scheduler(config, store, vt.clock, vt.sleep, rate)
+    task = asyncio.create_task(scheduler.admit("trading", budget_s=7.0))
+    await vt.run_until(task.done)
+
+    assert (await task).cls == "trading"  # the slot frees at 7 s, inside the budget
